@@ -2,7 +2,7 @@
  * Hotstring.js
  * A robust, buffer-based text expansion library for the web.
  * Supports common AHK v1/v2 hotstring options.
- * @version 1.9.0
+ * @version 1.11.0
  * @license MIT
  */
 // Reload-safe: re-injecting the script must not throw "already declared".
@@ -125,6 +125,118 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
      */
     isBusy() {
         return !!(this.isLocked || this.isReplacing);
+    }
+
+    /**
+     * Edit the target text from other editor code (list continuation,
+     * autocomplete, formatting). The edit:
+     *   - keeps the browser's undo stack when the target has focus,
+     *   - does not fire hotstrings (the new text is not typed text),
+     *   - fires one `input` event for host listeners,
+     *   - resets the recognizer.
+     * @param {number} start
+     * @param {number} end
+     * @param {string} text
+     * @param {number} [caret]  caret position after the edit (default: after the text)
+     * @returns {boolean} false (and no edit) while isBusy() or without a target
+     */
+    replaceText(start, end, text, caret) {
+        const input = this.target;
+        if (!input || this.isBusy()) return false;
+        const length = String(input.value || '').length;
+        const clamp = (n) => Math.max(0, Math.min(length, Number(n) || 0));
+        let from = clamp(start);
+        let to = clamp(end);
+        if (to < from) [from, to] = [to, from];
+        const value = text == null ? '' : String(text);
+        this.isReplacing = true;
+        try {
+            this._replaceRange(input, from, to, value);
+            this._flushInputEvent(input);
+        } finally {
+            this.isReplacing = false;
+        }
+        const after = String(input.value || '').length;
+        const pos = typeof caret === 'number' ? Math.max(0, Math.min(after, caret)) : from + value.length;
+        if (typeof input.setSelectionRange === 'function') input.setSelectionRange(pos, pos);
+        this._resetBuffer('replaceText');
+        return true;
+    }
+
+    /**
+     * Insert text at the caret as if the user typed it: hotstrings fire on
+     * it, like on keys. Use it when other editor code takes a key (Enter in
+     * a list) and still wants hotstrings to see that key. One character at a
+     * time: each trigger then sees the caret where the typing is.
+     *
+     * Like real keys:
+     *   - while typing is locked (key delay, async handler), the text waits
+     *     in the lock queue and is typed after the lock; this also applies
+     *     to the rest of the text when a trigger in it starts the lock,
+     *   - in mute mode, characters go to the mute buffer; a line break and
+     *     a tab are inserted,
+     *   - host listeners get one `input` event for each character
+     *     (insertText with data, or insertLineBreak).
+     *
+     * Call it from a key handler, not from an `input` handler: Chrome
+     * refuses an edit command inside the input event of another one, and
+     * the expansion would then lose the undo stack.
+     * @param {string} text
+     * @returns {boolean} false (and no edit) during a replacement or without a target
+     */
+    typeText(text) {
+        const input = this.target;
+        if (!input || this.isReplacing) return false;
+        const chars = Array.from(text == null ? '' : String(text));
+        if (input.selectionStart !== input.selectionEnd) this._resetBuffer('typeText over selection');
+        for (let i = 0; i < chars.length; i++) {
+            const ch = chars[i];
+            if (this.isLocked) {
+                // A trigger locked typing: the rest waits in the lock queue.
+                for (const rest of chars.slice(i)) {
+                    this.lockBuffer.push(rest === '\n' ? 'Enter' : rest === '\t' ? 'Tab' : rest);
+                }
+                return true;
+            }
+            if (this.muteMode && ch !== '\n' && ch !== '\t') {
+                if (this.endChars.has(ch)) this._processMuteBuffer(ch);
+                else { this.muteBuffer += ch; this._updateDebug(); }
+                continue;
+            }
+            this._typeChar(input, ch);
+            if (this.muteMode) continue;
+            this._processInputChar(ch);
+        }
+        return true;
+    }
+
+    // One typed character, with the input event a real key gives.
+    _typeChar(input, ch) {
+        const lineBreak = ch === '\n';
+        this.isReplacing = true;
+        try {
+            const start = input.selectionStart;
+            const end = input.selectionEnd;
+            if (typeof document !== 'undefined' && typeof document.execCommand === 'function' &&
+                document.activeElement === input) {
+                let ok = false;
+                try {
+                    input.setSelectionRange(start, end);
+                    ok = lineBreak ? document.execCommand('insertLineBreak') : document.execCommand('insertText', false, ch);
+                } catch (e) {
+                    ok = false;
+                }
+                if (ok) return;
+            }
+            input.setRangeText(ch, start, end, 'end');
+            const init = { bubbles: true, inputType: lineBreak ? 'insertLineBreak' : 'insertText', data: lineBreak ? null : ch };
+            let ev = null;
+            if (typeof InputEvent === 'function') ev = new InputEvent('input', init);
+            else if (typeof Event === 'function') ev = Object.assign(new Event('input', { bubbles: true }), { inputType: init.inputType, data: init.data });
+            if (ev) input.dispatchEvent(ev);
+        } finally {
+            this.isReplacing = false;
+        }
     }
 
     /**
@@ -783,6 +895,9 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
         if (this.isComposing || e.isComposing || e.keyCode === 229) return;
 
         if (this.isLocked) {
+            // Another listener already handled this key (a hotkey action
+            // that started the lock through typeText): it is not typing.
+            if (e.defaultPrevented) return;
             e.preventDefault();
             if (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Tab') {
                 this.lockBuffer.push(e.key);
@@ -1066,15 +1181,17 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
         // Typed chars that stay in front of the replacement (B0 only). They
         // remain part of the recognizer context.
         const keepCount = typedLen - bsCount;
-        let seed;
         if (useDelay) {
              this._performBackspace(bsCount);
-             seed = await this._typeText(textToInsert, effectiveDelay, hs.rawMode, keepCount);
+             // The seed goes in before `unlock` and the replay: code that
+             // edits on `unlock` (a list marker) resets the recognizer, and
+             // a later seed would bring back text that is no longer typed.
+             await this._typeText(textToInsert, effectiveDelay, hs.rawMode, keepCount,
+                 (s) => this._seedBufferAfterTrigger(hs, s));
         } else {
-             seed = this._performReplacementInstant(bsCount, textToInsert, hs.rawMode, keepCount);
+             const seed = this._performReplacementInstant(bsCount, textToInsert, hs.rawMode, keepCount);
+             this._seedBufferAfterTrigger(hs, seed);
         }
-
-        this._seedBufferAfterTrigger(hs, seed);
         this._emit('replace', { ...replaceInfo, text: textToInsert });
     }
 
@@ -1180,7 +1297,8 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
         }
     }
 
-    async _typeText(text, delay, rawMode, keepCount = 0) {
+    // `beforeReplay(seed)` runs when the text is in, before the lock ends.
+    async _typeText(text, delay, rawMode, keepCount = 0, beforeReplay = null) {
         this._enableLock();
         const input = this.target;
         const textValue = text == null ? "" : String(text);
@@ -1207,6 +1325,9 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
             }
             seed = this._textBeforeCaret(input, insertStart - keepCount);
         } finally {
+            if (beforeReplay) {
+                try { beforeReplay(seed); } catch (e) { console.warn(e); }
+            }
             this._disableLockAndReplay();
             this._flushInputEvent(input);
         }
@@ -1433,14 +1554,7 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
                 this._emit('replace', { type: 'regex', hotstring: hs, definition: hs.trigger.toString(), trigger: hs.trigger, matchedText: match[0], endChar: '', text: String(result) });
             }
 
-            if (shouldReplayLockedInput && this.lockBuffer.length > 0) {
-                const replayText = this._keysToText(this.lockBuffer);
-                const start = this.target.selectionStart;
-                this._replaceRange(this.target, start, start, replayText);
-                this._flushInputEvent(this.target);
-                this.buffer += replayText;
-                this.lockBuffer = [];
-            }
+            if (shouldReplayLockedInput) this._replayLocked();
         }
     }
 
@@ -1454,13 +1568,23 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
     _disableLockAndReplay() {
         this.isLocked = false;
         this._updateDebugStatus("Replaying...");
-         if (this.lockBuffer.length > 0) {
-            const replayText = this._keysToText(this.lockBuffer);
-            const start = this.target.selectionStart;
-            this._replaceRange(this.target, start, start, replayText);
-            this.buffer += replayText;
-        }
+        this._replayLocked();
         this._updateDebugStatus("Ready");
+    }
+
+    // The end of a lock. `unlock` fires first, while nothing is busy, so
+    // other editor code can finish its own edit (a list marker) before the
+    // keys typed during the lock go in. Then each queued key is typed with
+    // the input event a real key gives. Replayed keys fire no hotstring.
+    _replayLocked() {
+        const replayText = this._keysToText(this.lockBuffer || []);
+        this.lockBuffer = [];
+        this._emit('unlock', { queued: replayText });
+        if (!replayText || !this.target) return;
+        for (const ch of Array.from(replayText)) this._typeChar(this.target, ch);
+        this.buffer += replayText;
+        if (this.buffer.length > this.maxBuffer) this.buffer = this.buffer.slice(-this.maxBuffer);
+        this._updateDebug();
     }
 
     _keysToText(keys) {
@@ -1761,6 +1885,9 @@ HotstringManager.CONTEXT_FIELDS = Object.freeze({
     patientSex: '"M", "F" or "O"',
     patientAge: 'Age in years, number',
     site: 'Site / hospital code, e.g. "MAIN"',
+    clinicalInfo: 'Clinical information of the open study (indication, history), plain text',
+    priorStudies: 'Prior studies of the patient, newest first: [{ description, date, modality, ' +
+        'accessionNumber, bodyPart, report }]. Absent = not known; [] = the patient has none',
     extra: 'Object with host-specific data'
 });
 HotstringManager._EMPTY_CONTEXT = Object.freeze({});

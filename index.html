@@ -41,7 +41,7 @@
     <main class="flex-1 flex overflow-hidden">
         
         <!-- Left Panel: Documentation & Config -->
-        <section class="w-1/3 border-r border-slate-200 bg-white flex flex-col overflow-hidden z-10 shadow-lg p-5">
+        <section class="w-1/3 border-r border-slate-200 bg-white flex flex-col overflow-y-auto z-10 shadow-lg p-5">
             <h2 class="font-semibold text-slate-800 mb-4">Triggers & Output Options</h2>
             
             <div class="space-y-4 overflow-y-auto scroller flex-1">
@@ -162,6 +162,27 @@
                 </div>
                 <p class="text-[10px] text-slate-400">Hides typing until word completion.</p>
             </div>
+
+             <div class="mt-4 pt-4 border-t border-slate-100">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-sm font-medium">List Editing &amp; Caret Keys</span>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                        <input type="checkbox" id="editorToggle" class="sr-only peer" checked>
+                        <div class="w-9 h-5 bg-slate-200 peer-focus:outline-none rounded-full peer peer-checked:bg-indigo-600 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all"></div>
+                    </label>
+                </div>
+                <p class="text-[10px] text-slate-400 mb-1">hotkey.js + editor-actions.js. Try: type <span class="font-mono">1. first</span>, then Enter.</p>
+                <table class="w-full text-[10px] text-slate-600">
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Enter</td><td>Next list item ("2. ", "- "). On an empty item: leave the list. Shift+Enter: plain line break.</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Backspace</td><td>On an empty item: remove the line and renumber.</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Tab / Shift+Tab</td><td>On an empty bullet: "- " &harr; "&nbsp;&nbsp;-- ".</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Home</td><td>Line text start, then line start.</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Alt+&larr; / &rarr;</td><td>Previous / next subsentence (Shift: select).</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Alt+&uarr; / &darr;</td><td>Move lines; items get new numbers.</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Alt+1 &hellip; 0</td><td>End of list line 1 &hellip; 10.</td></tr>
+                    <tr><td class="font-mono pr-2 align-top whitespace-nowrap">Ctrl+Alt+D</td><td>Sample hotkey: today's date.</td></tr>
+                </table>
+            </div>
         </section>
 
         <!-- Right Panel: Playground -->
@@ -173,7 +194,7 @@
                     <h2 class="text-sm font-semibold text-slate-700">Playground</h2>
                     <span id="muteIndicator" class="hidden text-[10px] font-bold text-white bg-indigo-500 px-2 py-0.5 rounded animate-pulse">HIDDEN MODE</span>
                 </div>
-                <textarea id="testArea" class="flex-1 p-4 resize-none focus:outline-none text-slate-700 font-mono text-lg leading-relaxed" placeholder="Type triggers here... (Tab key inserts \t)"></textarea>
+                <textarea id="testArea" class="flex-1 p-4 resize-none focus:outline-none text-slate-700 font-mono text-lg leading-relaxed" placeholder="Type triggers here... (Tab key inserts \t). Lists: type 1. first, then Enter."></textarea>
                 
                 <div id="loadingOverlay" class="hidden absolute inset-0 bg-white/80 backdrop-blur-sm flex items-center justify-center z-20">
                     <div class="flex flex-col items-center gap-2">
@@ -202,6 +223,8 @@
 
     <!-- Hotstring Manager Library Reference -->
     <script src="hotstring.js"></script>
+    <script src="hotkey.js"></script>
+    <script src="editor-actions.js"></script>
 
     <!-- Demo Config -->
     <script>
@@ -212,6 +235,18 @@
         const resetLog = document.getElementById('resetLog');
         
         const hm = new HotstringManager(textArea);
+
+        // Hotkeys and list editing (hotkey.js, editor-actions.js). One
+        // HotkeyManager owns the keys of the playground.
+        const hk = new HotkeyManager(textArea, { hotstrings: hm });
+        const editor = new EditorActions(textArea, { hotkeys: hk });
+        hk.add('^!d', () => {
+            const today = new Date();
+            const pad = (n) => String(n).padStart(2, '0');
+            const text = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+            hm.replaceText(textArea.selectionStart, textArea.selectionEnd, text);
+        }, { description: "Insert today's date" });
+        document.getElementById('editorToggle').addEventListener('change', (ev) => editor.setEnabled(ev.target.checked));
 
         window.onHotstringUpdate = (state) => {
             bufferDisplay.textContent = state.buffer.replace(/ /g, '␣').replace(/\n/g, '↵').replace(/\t/g, '⇥');

@@ -22,6 +22,8 @@ A powerful engine for `textarea` and `input` elements. Supports AHK v1/v2 syntax
   - [1. Adding Hotstrings](#1-adding-hotstrings)
   - [2. Bulk Import](#2-bulk-import)
   - [3. Programmatic Control](#3-programmatic-control)
+- [Hotkeys (`hotkey.js`)](#hotkeys-hotkeyjs)
+- [List Editing and Caret Keys (`editor-actions.js`)](#list-editing-and-caret-keys-editor-actionsjs)
 - [Escape Sequences](#escape-sequences)
 - [Options Reference](#options-reference)
 - [IME Input](#ime-input-chinese--japanese--korean)
@@ -41,6 +43,8 @@ A powerful engine for `textarea` and `input` elements. Supports AHK v1/v2 syntax
 - **Dynamic Runtime API**: Create, update, enable, disable, toggle, and configure hotstrings at runtime.
 - **Context Predicates**: Web-friendly `HotIf`-style conditions for page/application state.
 - **Mute Mode**: Privacy feature that hides user typing until a word is completed.
+- **Hotkeys** (`hotkey.js`, optional): AHK-style chords (`^!b`), `hotIf` contexts and leader chords, linked to the hotstring manager.
+- **List Editing and Caret Keys** (`editor-actions.js`, optional): Enter continues numbered and bulleted lists, renumbering, smart Home, subsentence movement, line move and line jump.
 
 ## Live Demo
 
@@ -49,7 +53,9 @@ Try the engine in a browser: <https://scsnake.github.io/hotstring-js-demo/>
 Run the tests with Node.js (no dependencies):
 
 ```bash
-node tests/test_hotstring.js
+node tests/test_hotstring.js   # engine
+node tests/test_hotkey.js      # hotkeys
+node tests/test_editor.js      # list editing and caret keys
 ```
 
 ## Installation
@@ -58,6 +64,13 @@ Simply include the script in your project. It has no dependencies.
 
 ```html
 <script src="hotstring.js"></script>
+```
+
+The hotkey and list editing files are optional. Load them after `hotstring.js`:
+
+```html
+<script src="hotkey.js"></script>
+<script src="editor-actions.js"></script>
 ```
 
 ## Usage
@@ -198,6 +211,18 @@ hm.on("replace", ({ type, definition, trigger, matchedText, endChar, text }) => 
 if (!hm.isBusy()) { /* safe to edit the textarea */ hm.reset(); }
 ```
 
+`hm.replaceText(start, end, text, caret?)` does such an edit for you. It replaces `[start, end)` with `text` and puts the caret at `caret` (default: after the text). The edit keeps the browser's undo stack when the element has focus, fires no hotstring, sends one `input` event, and resets the buffer. It returns `false` and does nothing while `hm.isBusy()` is true.
+```javascript
+hm.replaceText(0, 0, "IMPRESSION:\n");   // no hotstring fires on the new text
+```
+
+`hm.typeText(text)` is the other case: it inserts `text` at the caret as if the user typed it, one character at a time, so hotstrings fire on it. Use it when your code takes a key but hotstrings must still see that key (for example Enter in a list). Call it from a `keydown` handler, not from an `input` handler: Chrome refuses an edit command inside the `input` event of another one, and the expansion then loses the undo stack. While typing is locked (a key-delay send or a blocking async handler), the text waits in the lock queue, like real keys. It returns `false` during a replacement.
+
+`unlock` fires when a lock ends, before the keys typed during the lock go in. Code that must edit before those keys (the list marker of `editor-actions.js`) listens to it:
+```javascript
+hm.on("unlock", ({ queued }) => { /* queued: the text that goes in next */ });
+```
+
 #### Tab Key
 The `captureTab` constructor option (also settable as `hm.captureTab`) controls the Tab key:
 
@@ -309,9 +334,211 @@ Rules of the protocol:
 | `patientSex` | `"M"`, `"F"` or `"O"`. |
 | `patientAge` | Age in years, number. |
 | `site` | Site code, for example `"MAIN"`. |
+| `clinicalInfo` | Clinical information of the open study (indication, history), plain text. |
+| `priorStudies` | Prior studies of the patient, newest first. See the next table. |
 | `extra` | Object with host-specific data. |
 
-The same list is in `HotstringManager.CONTEXT_FIELDS`.
+The same list is in `HotstringManager.CONTEXT_FIELDS` and `HotkeyManager.CONTEXT_FIELDS`.
+
+##### Prior studies
+
+`priorStudies` gives the prior studies of the patient and their reports (for a RIS: the history table of the report page). Each item is an object with these fields. All are optional strings.
+
+| Field | Value |
+| :--- | :--- |
+| `description` | Exam name as the RIS shows it. |
+| `date` | `"YYYY-MM-DD"`. A time after the date is allowed. |
+| `modality` | DICOM modality code, as in `modality` above. |
+| `accessionNumber` | Accession number. |
+| `bodyPart` | Body part, free text. |
+| `report` | Final report, plain text with `\n` line breaks. `""` when the study has no report. |
+
+Rules:
+
+1. Sort the list newest first.
+2. **Absent** `priorStudies` means "not known" (for example, the history is still loading). **`[]`** means "the patient has no prior study". A consumer must treat the two cases differently: it does nothing when the history is not known.
+3. Leave the open study out of the list. A consumer also ignores an item whose `accessionNumber` equals the context `accessionNumber`.
+4. When the reports arrive later than the list, call `setContext` again with the whole context.
+
+```javascript
+hm.setContext({
+  studyDescription: "CT of chest", modality: "CT", accessionNumber: "A100",
+  clinicalInfo: "Lung cancer s/p surgery",
+  priorStudies: [
+    { description: "CT of chest", date: "2025-11-20", modality: "CT", accessionNumber: "A090",
+      report: "Status post RUL lobectomy.\nNo recurrence." }
+  ]
+});
+```
+
+## Hotkeys (`hotkey.js`)
+
+`hotkey.js` is a companion file for AutoHotkey-style hotkeys. It has no dependency and does not need `hotstring.js`.
+
+```html
+<script src="hotkey.js"></script>
+```
+
+```javascript
+const hk = new HotkeyManager(textarea, { hotstrings: hm });
+
+hk.add("^!b", (event, info) => { /* Ctrl+Alt+B */ });
+hk.add("~F2", fn);                 // "~": the key also reaches the page
+hk.add("*F3", fn);                 // "*": extra modifiers are allowed
+hk.add("F4 up", fn);               // on key release
+hk.add("AppsKey & k", fn);         // leader key, then K within 800 ms
+hk.add("Tab", () => false);        // return false: "not handled", the key works as usual
+
+hk.hotIf(({ target }) => target === textarea);   // context for the next add() calls
+hk.add("F1", fn);
+hk.hotIf();                                      // no context
+
+hk.remove("^!b"); hk.setEnabled("F1", false); hk.clear(); hk.destroy();
+hk.list();                         // [{ definition, chord: "Ctrl+Alt+B", description, enabled }]
+hk.on("trigger", (t) => console.log(t.chord));
+```
+
+Hotkey actions read the [host context](#host-context-text-that-depends-on-the-open-study) in `info.context`, and `hotIf` predicates in `({ context })`:
+
+```javascript
+const hk = new HotkeyManager(textarea, { hotstrings: hm });   // linked: hm.setContext() serves both
+
+hk.add("^h", (event, info) => {
+  const priors = info.context.priorStudies;
+  if (!Array.isArray(priors)) return false;       // history not known: the key works as usual
+  const reports = priors.map((p) => p.report).filter(Boolean);
+  // ... read the old reports, insert a summary at the caret
+});
+```
+
+| Context source | How |
+| :--- | :--- |
+| Linked (`hotstrings` option) | The context of the hotstring manager. `hk.setContext()` passes the call on to it. |
+| `getContext` option | A function of the host. `hk.setContext()` throws. |
+| Neither | The manager keeps its own context: `hk.setContext()` / `hk.getContext()`, with the same rules as the hotstring manager. |
+
+| Chord part | Meaning |
+| :--- | :--- |
+| `^` `!` `+` `#` | Ctrl, Alt, Shift, Win |
+| `*` | The hotkey also fires with extra modifiers. |
+| `~` | The key is not blocked. |
+| `$`, `<`, `>` | Accepted and ignored. |
+| `key up` | Fires on key release. |
+| `a & b` | Leader chord: press `a`, then `b` within `leaderTimeout`. AutoHotkey needs `a` held down; here the two keys are pressed in sequence. |
+
+Rules:
+
+1. A hotkey fires only on the exact modifiers, unless it has `*`.
+2. A fired hotkey blocks the key (`preventDefault` and `stopPropagation`), unless it has `~` or the action returns `false`.
+3. With two hotkeys on one chord, the one with a context that is true goes first. An action that returns `false` gives the key to the next hotkey of the chord. When no action handles the key, the key works as usual.
+4. No hotkey fires during an IME composition.
+5. Letters, digits and function keys are matched by key position (`event.code`). `!b` therefore fires on macOS, where Option+B types a symbol.
+
+| Constructor option | Default | Effect |
+| :--- | :--- | :--- |
+| `metaAs` | `"alt+shift"` | The meaning of `#`. Browsers and the OS keep most Win/Cmd chords, so `#b` becomes Alt+Shift+B. `"meta"` keeps the real key. |
+| `remap` | `{}` | `{ "^n": "!n" }` moves a chord that the browser keeps (Ctrl+N, Ctrl+T, Ctrl+W). |
+| `leaders` | `{}` | `{ AppsKey: "!;" }` uses Alt+; as the leader in place of the Menu key. |
+| `leaderTimeout` | `800` | Milliseconds for the second key of a leader chord. |
+| `hotstrings` | none | A `HotstringManager`. No hotkey fires while it is busy, and its buffer is reset after each hotkey action. |
+| `capture` | `true` | Listen in the capture phase, before other listeners on the element. |
+
+`HotkeyManager.parse(chord)` returns the parsed chord. `HotkeyManager.describe(chord)` returns a label such as `"Ctrl+Alt+B"` for menus and tooltips.
+
+After an action handles a key, the linked hotstring manager resets its buffer. An action that typed through `hm.typeText` sets `info.resetHotstrings = false` to keep what the recognizer saw (for example a chained hotstring).
+
+`hk.remove(chord)` removes all hotkeys of a chord. `hk.remove(chord, when)` removes only the hotkey that was added with that `when` function.
+
+## List Editing and Caret Keys (`editor-actions.js`)
+
+`editor-actions.js` adds list editing and caret keys to a textarea. It needs `hotkey.js`, and it works together with `hotstring.js`.
+
+```html
+<script src="hotstring.js"></script>
+<script src="hotkey.js"></script>
+<script src="editor-actions.js"></script>
+<script>
+  const hm = new HotstringManager(textarea);
+  const hk = new HotkeyManager(textarea, { hotstrings: hm });
+  const ed = new EditorActions(textarea, { hotkeys: hk });
+</script>
+```
+
+| Key | Line | Result |
+| :--- | :--- | :--- |
+| Enter | `2. text\|` | `2. text`, then `3. \|`. The items below get new numbers. |
+| Enter | `- text\|` or `  -- text\|` | A new bullet with the same marker and indent. |
+| Enter | `2. fo\|o` | Splits the item: `2. fo`, then `3. \|o`. |
+| Enter | `3. \|` (only a marker) | Removes the marker. The list ends. |
+| Backspace | `3. \|` (only a marker) | Removes the line. The caret goes to the end of the line above. The items below get new numbers. |
+| Backspace | A selection over line breaks | Deletes the selection, then renumbers the list. |
+| Tab | `- \|` (only a bullet) | `  -- \|` (next level) |
+| Shift+Tab | `  -- \|` (only a bullet) | `- \|` (level before) |
+
+`|` is the caret. On every other line, and with Shift+Enter, the key works as usual. Tab then goes to the hotstring manager.
+
+Caret keys:
+
+| Key | Result |
+| :--- | :--- |
+| Home | To the start of the line text, after the indent and the list marker. Again: to the line start. |
+| Shift+Home | Selects to the same place. |
+| Alt+Left / Alt+Right | To the previous / next subsentence boundary. |
+| Alt+Shift+Left / Alt+Shift+Right | Selects to that boundary. |
+| Alt+Backspace / Alt+Delete | Deletes to that boundary. With a selection: deletes the selection. |
+| Alt+Up / Alt+Down | Moves the lines of the selection one line up / down. Moved items get new numbers; the list keeps its start number. |
+| Alt+1 … Alt+9, Alt+0 | To the end of list line 1 … 9, 10. All list lines count (numbers and bullets, at any indent). |
+
+A subsentence ends after `,` `.` `;` `:` `?` `!` (also `，` `。` `；` `：` `？` `！`) or a line break, with the spaces after it. These are not boundaries:
+
+- a dot or a colon between digits: `12.5 cm`, `10:30`
+- the dot of `Dr.` `Mr.` `Mrs.` `Ms.` `Prof.`
+- separators in balanced `( )` or `[ ]`: the brackets are one unit.
+
+Notes:
+
+- These keys replace the native ones in the textarea. On macOS, Option+Left/Right then stop moving by word.
+- Home works on the text line, not on the screen line of a wrapped line.
+- Alt+Numpad keys are not bound, because Windows uses them for Alt codes.
+
+A list line starts with an optional indent and a marker with a space or tab after it:
+
+- Numbers: `1.` or `1)`.
+- Bullets: `-`, `--`, `*` or `•` (1 to 3 characters).
+
+`2.5 cm` and `-5 mm` are not list lines, because no space follows the marker.
+
+Renumbering changes only the items with the same indent as the edited list. Lines with a deeper indent between the items (sub-bullets, nested lists) stay. A blank line, or a line that is not an item and has the same or a smaller indent (for example `IMPRESSION:`), ends the list. The first item keeps its number.
+
+Hotstrings and undo:
+
+- A hotstring that ends with Enter still expands on a list line: `1. btw` + Enter gives `1. by the way`, then `2. ` (the line break goes in through `hm.typeText`).
+- The marker and the new numbers fire no hotstring (they go in through `hm.replaceText`).
+- Ctrl+Z first removes the marker, then the expansion, then the line break.
+
+| Option | Default | Effect |
+| :--- | :--- | :--- |
+| `hotkeys` | a new `HotkeyManager` | The manager that owns the keys. Use the one that the page already has, so each key has one owner. |
+| `hotstrings` | `hotkeys.hotstrings` | The `HotstringManager` of the element. |
+| `lists` | `true` | Enter continues lists. |
+| `renumber` | `true` | Backspace and Enter renumber. |
+| `indent` | `true` | Tab and Shift+Tab on an empty bullet. |
+| `home` | `true` | Home and Shift+Home. |
+| `subsentence` | `true` | Alt+Left/Right (with or without Shift), Alt+Backspace, Alt+Delete. |
+| `moveLines` | `true` | Alt+Up and Alt+Down. |
+| `jump` | `true` | Alt+1 … Alt+0. |
+| `bulletLevels` | `["- ", "  -- "]` | The bullet text of each level, indent included. |
+| `bulletPattern` | `"[-*•]{1,3}"` | Regex source of a bullet marker. |
+
+`ed.setEnabled(false)` turns all editor keys off. `ed.destroy()` removes the editor hotkeys; other hotkeys of the manager stay.
+
+Other code can use the same keys. Add the hotkey with a `when` function and return `false` when it does not handle the key. For example, an autocomplete popup can take Tab only while the popup is open:
+
+```javascript
+hk.add("Tab", () => acceptSuggestion(), { when: () => popup.isOpen });
+```
+
+`EditorActions.parseLine(line)`, `EditorActions.renumber(text, lineIndex, pattern?, start?)`, `EditorActions.subsentence(text, caret, direction)` and `EditorActions.homeTarget(text, caret)` are also available as plain functions.
 
 ## Escape Sequences
 
