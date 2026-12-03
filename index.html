@@ -194,7 +194,7 @@
                     <h2 class="text-sm font-semibold text-slate-700">Playground</h2>
                     <span id="muteIndicator" class="hidden text-[10px] font-bold text-white bg-indigo-500 px-2 py-0.5 rounded animate-pulse">HIDDEN MODE</span>
                 </div>
-                <textarea id="testArea" class="flex-1 p-4 resize-none focus:outline-none text-slate-700 font-mono text-lg leading-relaxed" placeholder="Type triggers here... (Tab key inserts \t). Lists: type 1. first, then Enter."></textarea>
+                <textarea id="testArea" class="flex-1 p-4 resize-none focus:outline-none text-slate-700 font-mono text-lg leading-relaxed" placeholder="Type triggers here... (Tab key inserts \t). Lists: type 1. first, then Enter. Search the rules: type ;way"></textarea>
                 
                 <div id="loadingOverlay" class="hidden absolute inset-0 bg-white/80 backdrop-blur-sm flex items-center justify-center z-20">
                     <div class="flex flex-col items-center gap-2">
@@ -225,6 +225,7 @@
     <script src="hotstring.js"></script>
     <script src="hotkey.js"></script>
     <script src="editor-actions.js"></script>
+    <script src="hotstring-helper.js"></script>
 
     <!-- Demo Config -->
     <script>
@@ -296,7 +297,13 @@
         // 8. Regex Demo (Calculation)
         hm.addRegex(/(\d+)x(\d+)/, (match, n1, n2) => {
             return parseInt(n1) * parseInt(n2);
-        });
+        }, { label: 'multiply two numbers', example: '6x7' });
+
+        // 9. Hotstring Helper: search the rules from the text.
+        //    ";way" shows the rules with "way"; "air'" + a pause searches "air";
+        //    select a word and press Alt+F. Then 1-9/0, Space, Esc, PgUp/PgDn.
+        //    Create it after the manager and after the rules.
+        const helper = new HotstringHelper(textArea, { hotstrings: hm });
 
         // Bulk Import
         document.getElementById('btnImport').addEventListener('click', () => {

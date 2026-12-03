@@ -25,14 +25,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Test the engine, hotkeys and editor
+      - name: Test the engine, hotkeys, editor and helper
         run: |
           node tests/test_hotstring.js
           node tests/test_hotkey.js
           node tests/test_editor.js
+          node tests/test_helper.js
       # Only the demo page and the scripts it loads go online.
       - name: Build site
-        run: mkdir _site && cp index.html hotstring.js hotkey.js editor-actions.js _site/
+        run: mkdir _site && cp index.html hotstring.js hotkey.js editor-actions.js hotstring-helper.js _site/
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact

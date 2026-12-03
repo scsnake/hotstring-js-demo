@@ -262,6 +262,65 @@ test('regex rule with a sync handler replaces in the same task', () => {
     assert.strictEqual(hm.isBusy(), false);
 });
 
+test('async regex result is dropped when the text or the caret changed during the wait', async () => {
+    const warn = console.warn; console.warn = () => {};
+    try {
+        let answer;
+        const { hm, el } = makeEnv();
+        hm.addRegex(/\bzz /, () => new Promise((r) => { answer = r; }), { async: true, blockInput: true });
+        type(el, 'a zz ');
+        el.value = 'other report';                       // other code replaces the text
+        el.setSelectionRange(12, 12);
+        answer('');                                      // '' would erase 3 chars
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(el.value, 'other report');
+        const c = makeEnv();
+        c.hm.addRegex(/\bzz /, () => new Promise((r) => { answer = r; }), { async: true, blockInput: true });
+        type(c.el, 'a zz ');
+        c.el.setSelectionRange(0, 0);                    // the caret did not come back
+        answer('X');
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(c.el.value, 'a zz ');
+        const ok = makeEnv();                            // unchanged: the result goes in
+        ok.hm.addRegex(/\bzz /, () => new Promise((r) => { answer = r; }), { async: true, blockInput: true });
+        type(ok.el, 'a zz ');
+        answer('X');
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(ok.el.value, 'a X');
+    } finally { console.warn = warn; }
+});
+
+test('regex rule that gives no replacement keeps the buffer for a later rule', () => {
+    const { hm, el } = makeEnv();
+    let noop = 0;
+    hm.addRegex(/\b\//, () => { noop++; return undefined; });                // like XR lineTubes on "8/"
+    hm.addRegex(/=([0-9+\-*/]+)=/, (m0, expr) => 'R:' + expr);
+    type(el, '=8/2=');
+    assert.strictEqual(noop, 1);
+    assert.strictEqual(el.value, 'R:8/2');
+    // A handler that edits the text itself still clears the buffer.
+    const env = makeEnv();
+    env.hm.addRegex(/\bq\//, function () { this.target.value = 'done'; this.target.setSelectionRange(4, 4); return undefined; });
+    env.hm.addRegex(/done(\d)/, () => 'WRONG');
+    type(env.el, 'q/');
+    type(env.el, '1');
+    assert.strictEqual(env.el.value, 'done1');
+    // A handler that only moves the selection end: the buffer does not come back.
+    const sel = makeEnv();
+    sel.hm.addRegex(/\bs\//, function () { this.target.setSelectionRange(2, 5); return undefined; });
+    sel.el.value = 'xyz';
+    sel.el.setSelectionRange(0, 0);
+    type(sel.el, 's/');
+    assert.strictEqual(sel.hm.buffer, '');
+    // The restored buffer is published to "buffer" listeners.
+    const pub = makeEnv();
+    const seen = [];
+    pub.hm.addRegex(/\b\//, () => undefined);
+    pub.hm.on('buffer', (e) => seen.push(e.buffer));
+    type(pub.el, 'a8/');
+    assert.strictEqual(seen[seen.length - 1], 'a8/');
+});
+
 test('host context: setContext replaces, reset() and clear() keep it', () => {
     const { el, hm } = makeEnv();
     assert.deepStrictEqual({ ...hm.getContext() }, {});
@@ -575,6 +634,64 @@ test("E-12: on('replace') fires once per expansion with the definition", () => {
     assert.strictEqual(events.length, 1);
     assert.strictEqual(events[0].definition, '::btw');
     assert.strictEqual(events[0].endChar, ' ');
+});
+
+test('E-13: pause() stops the recognizer; resume() clears the buffer', () => {
+    const { el, hm } = makeEnv();
+    hm.add('::btw', 'by the way');
+    hm.add(':*:qq', 'QUICK');
+    type(el, 'bt');
+    hm.pause();
+    assert.strictEqual(hm.buffer, '');
+    type(el, 'w qq ');                                   // no rule fires, no buffer
+    assert.strictEqual(el.value, 'btw qq ');
+    assert.strictEqual(hm.buffer, '');
+    assert.strictEqual(hm.wouldTrigger(' '), false);
+    hm.typeText('qq');                                   // typeText types, fires nothing
+    assert.strictEqual(el.value, 'btw qq qq');
+    hm.reset(); hm.clear();
+    assert.strictEqual(hm.isPaused, true);               // reset()/clear() keep the pause
+    hm.add('::btw', 'by the way');
+    type(el, ' btw');
+    hm.resume();
+    assert.strictEqual(hm.buffer, '');                   // keys typed in the pause never count
+    type(el, ' ');
+    assert.strictEqual(el.value, 'btw qq qq btw ');
+    type(el, 'btw ');
+    assert.ok(el.value.endsWith('by the way '));
+});
+
+test('E-14: listRules() lists rules as plain objects with label, example and meta', () => {
+    const { hm } = makeEnv();
+    hm.add(':*C:Abc', 'alpha', { label: 'A rule', meta: { category: 'xr' } });
+    hm.add('::fn', () => 'x');
+    hm.addRegex(/(\d+)p$/, (m) => m[1], { label: 'pages', example: '12p' });
+    hm.setEnabled('::fn', false);
+    const rules = hm.listRules();
+    const abc = rules.find((r) => r.definition === ':*C:Abc');
+    assert.strictEqual(abc.kind, 'text');
+    assert.strictEqual(abc.trigger, 'Abc');
+    assert.strictEqual(abc.replacement, 'alpha');
+    assert.strictEqual(abc.options.fireImmediately, true);
+    assert.strictEqual(abc.options.caseSensitive, true);
+    assert.strictEqual(abc.label, 'A rule');
+    assert.strictEqual(JSON.stringify(abc.meta), '{"category":"xr"}');
+    assert.strictEqual(abc.active, true);
+    const fn = rules.find((r) => r.definition === '::fn');
+    assert.strictEqual(fn.kind, 'function');
+    assert.strictEqual(fn.replacement, null);
+    assert.strictEqual(fn.enabled, false);
+    assert.strictEqual(fn.active, false);
+    const rx = rules.find((r) => r.kind === 'regex');
+    assert.strictEqual(rx.trigger, '(\\d+)p$');
+    assert.strictEqual(rx.example, '12p');
+    assert.strictEqual(rx.label, 'pages');
+    assert.strictEqual(rx.meta, null);
+    abc.replacement = 'changed';
+    abc.meta.category = 'ct';
+    const again = hm.listRules().find((r) => r.definition === ':*C:Abc');
+    assert.strictEqual(again.replacement, 'alpha');
+    assert.strictEqual(JSON.stringify(again.meta), '{"category":"xr"}');
 });
 
 // --- Runner ----------------------------------------------------------------

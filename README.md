@@ -24,6 +24,7 @@ A powerful engine for `textarea` and `input` elements. Supports AHK v1/v2 syntax
   - [3. Programmatic Control](#3-programmatic-control)
 - [Hotkeys (`hotkey.js`)](#hotkeys-hotkeyjs)
 - [List Editing and Caret Keys (`editor-actions.js`)](#list-editing-and-caret-keys-editor-actionsjs)
+- [Hotstring Helper: Search the Rules (`hotstring-helper.js`)](#hotstring-helper-search-the-rules-hotstring-helperjs)
 - [Escape Sequences](#escape-sequences)
 - [Options Reference](#options-reference)
 - [IME Input](#ime-input-chinese--japanese--korean)
@@ -44,7 +45,8 @@ A powerful engine for `textarea` and `input` elements. Supports AHK v1/v2 syntax
 - **Context Predicates**: Web-friendly `HotIf`-style conditions for page/application state.
 - **Mute Mode**: Privacy feature that hides user typing until a word is completed.
 - **Hotkeys** (`hotkey.js`, optional): AHK-style chords (`^!b`), `hotIf` contexts and leader chords, linked to the hotstring manager.
-- **List Editing and Caret Keys** (`editor-actions.js`, optional): Enter continues numbered and bulleted lists, renumbering, smart Home, subsentence movement, line move and line jump.
+- **List Editing and Caret Keys** (`editor-actions.js`, optional): Enter continues numbered and bulleted lists, renumbering, smart Home, subsentence movement, line move and line jump, and opt-in word, bracket, line and Tab keys.
+- **Hotstring Helper** (`hotstring-helper.js`, optional): search the loaded rules while you type (`;query`), pick one from an overlay at the caret.
 
 ## Live Demo
 
@@ -66,11 +68,12 @@ Simply include the script in your project. It has no dependencies.
 <script src="hotstring.js"></script>
 ```
 
-The hotkey and list editing files are optional. Load them after `hotstring.js`:
+The hotkey, list editing and helper files are optional. Load them after `hotstring.js`:
 
 ```html
 <script src="hotkey.js"></script>
 <script src="editor-actions.js"></script>
+<script src="hotstring-helper.js"></script>
 ```
 
 ## Usage
@@ -217,6 +220,16 @@ hm.replaceText(0, 0, "IMPRESSION:\n");   // no hotstring fires on the new text
 ```
 
 `hm.typeText(text)` is the other case: it inserts `text` at the caret as if the user typed it, one character at a time, so hotstrings fire on it. Use it when your code takes a key but hotstrings must still see that key (for example Enter in a list). Call it from a `keydown` handler, not from an `input` handler: Chrome refuses an edit command inside the `input` event of another one, and the expansion then loses the undo stack. While typing is locked (a key-delay send or a blocking async handler), the text waits in the lock queue, like real keys. It returns `false` during a replacement.
+
+`hm.wouldTrigger(char)` returns `true` when typing `char` at the caret now would fire a hotstring (a text rule or a regex rule). It changes nothing. Use it when your code owns a key but must let it through when it ends a hotstring. `editor-actions.js` uses it for `[` and `]`.
+
+`hm.pause()` stops the recognizer until `hm.resume()`: typed keys do not go into the buffer and no rule fires. `hm.typeText` types without the recognizer in that time. Both calls clear the buffer, so the keys typed during the pause never reach the next hotstring. Use it while your code owns the typing (a search popup). It is not the AHK Suspend (`toggleSuspend`, option `S`): no rule is exempt. `reset()` and `clear()` keep the pause; `hm.isPaused` tells the state.
+
+`hm.listRules()` returns the rules as plain objects, in match order: `kind` (`text`, `function` or `regex`), `definition`, `trigger` (a regex rule: the pattern source), `replacement` (`null` for a function), `options` (text rules: `fireImmediately`, `insideWord`, `noBackspace`, `caseSensitive`, `noConformity`, `omitEndChar`, `rawMode`, `execute`, `priority`), `enabled`, `active` (it can fire now), `label`, `example` and `meta`. `label` and `meta` come from the options of `add()` and `addRegex()`; `example` (typed text that fires a regex rule) from the options of `addRegex()`. A change to a returned object does not change the rule.
+```javascript
+hm.addRegex(/(\d+)x(\d+)/, (m, a, b) => a * b, { label: "multiply two numbers", example: "6x7" });
+hm.listRules().find((r) => r.kind === "regex").label;   // "multiply two numbers"
+```
 
 `unlock` fires when a lock ends, before the keys typed during the lock go in. Code that must edit before those keys (the list marker of `editor-actions.js`) listens to it:
 ```javascript
@@ -528,7 +541,56 @@ Hotstrings and undo:
 | `moveLines` | `true` | Alt+Up and Alt+Down. |
 | `jump` | `true` | Alt+1 … Alt+0. |
 | `bulletLevels` | `["- ", "  -- "]` | The bullet text of each level, indent included. |
+| `words` | `false` | Word keys (see below). |
+| `backtick` | `false` | `` ` `` deletes a word, Ctrl+`` ` `` types a backtick. |
+| `brackets` | `false` | `[` and `]` select (see below). |
+| `lineKeys` | `false` | PageUp, PageDown, Ctrl+W, Ctrl+Y, Ctrl+O. |
+| `tabs` | `false` | Tab and Shift+Tab skip brackets and indent lines. It replaces `indent`. |
+| `autoParen` | `false` | `(` closes itself after a pause. Ctrl+9 types `(` only. |
+| `parenDelay` | `300` | ms without input before the `)` goes in. |
+| `capitalize` | `false` | Enter makes the first letter of the moved text a capital. |
+| `mouseSelect` | `false` | Mouse button chords select to the line end or start. |
 | `bulletPattern` | `"[-*•]{1,3}"` | Regex source of a bullet marker. |
+
+### Keys of textHotkey.ahk and mainHotkey.ahk
+
+These keys replace keys that type a character or that the browser uses, so each group is off by default. Turn a group on with its option.
+
+| Option | Key | Result |
+| :--- | :--- | :--- |
+| `words` | Ctrl+Left / Ctrl+Right | To the previous / next word boundary. |
+| `words` | Ctrl+Shift+Left / Ctrl+Shift+Right | Selects by word. |
+| `words` | Ctrl+Backspace / Ctrl+Delete | Deletes the word before / after the caret. With a selection: deletes the selection. |
+| `words` | Shift+Backspace | Deletes the word after the caret. |
+| `backtick` | `` ` `` | Deletes the word before the caret. |
+| `backtick` | Ctrl+`` ` `` | Types `` ` ``. |
+| `brackets` | `[` / `]` | Selects the word before the selection start / after the selection end. Press `]` again to select the next word. With no selection, a `[` or `]` that would fire a hotstring is typed instead (`hm.wouldTrigger`), for example a rule `:*:x]::...`. |
+| `brackets` | Alt+`[` / Alt+`]` | The same by subsentence. |
+| `brackets` | Ctrl+Alt+`[` / Ctrl+Alt+`]` | The same by line. |
+| `brackets` | Ctrl+`[` / Ctrl+`]` | Types `[` / `]`. |
+| `lineKeys` | PageUp / PageDown | To the end of the line above / below. |
+| `lineKeys` | Ctrl+W, Ctrl+Y | Deletes the lines of the selection (or the caret line) with their line break. Numbered items get new numbers. |
+| `lineKeys` | Ctrl+O | A new line below the caret line. On a list item, the new line gets the next marker. |
+| `tabs` | Tab / Shift+Tab | No selection: skips over `)` `]` `}` after the caret / `(` `[` `{` before it. With nothing to skip, the key works as usual. |
+| `tabs` | Tab / Shift+Tab | With a selection, or with the caret right after a list marker: indents / outdents the lines. A bullet in `bulletLevels` goes one level on (`- ` and `  -- `). Another line gets or loses two spaces. |
+| `autoParen` | `(` | When no input comes in the next 300 ms, a `)` goes in after the caret. |
+| `autoParen` | Ctrl+9 | Types `(` with no `)`. |
+| `capitalize` | Enter | When a lowercase letter moves to the new line, it becomes a capital: `bulge, \|with` gives `bulge,`, then `\|With`. Also on a list line. |
+| `mouseSelect` | Left button held + right click | Selects from the caret to the line end. |
+| `mouseSelect` | Right button held + left click | Selects from the click to the line start. |
+
+A word ends at a line break, `.` `;` `:` `,` `(` `)` `-` `/` `>`, a space or a tab. A word also takes the spaces and tabs after it. A line takes its line break.
+
+With Shift, the selection only grows: Right moves its end, Left moves its start. This is the same for the Alt+Shift subsentence keys.
+
+Notes:
+
+- macOS uses Ctrl+Left/Right for its Spaces, so the page does not get these keys.
+- Chrome on Windows keeps Ctrl+W (close the tab) and may keep Ctrl+9 (go to the last tab). Use Ctrl+Y and the `(` pause there.
+- PageUp and PageDown use text lines, not the screen lines of a wrapped line.
+- Windows opens the context menu when the right button goes up, so `mouseSelect` can stop it. macOS opens it when the right button goes down, so the menu can open when the right button goes first.
+
+`EditorActions.unitSelection(text, unit, direction, start, end)` gives the `[anchor, focus]` of a unit key (unit 1 word, 2 subsentence, 3 line; direction 1 right, 0 left). It is a port of `Edit_Select2` in textHotkey.ahk and has the same offsets.
 
 `ed.setEnabled(false)` turns all editor keys off. `ed.destroy()` removes the editor hotkeys; other hotkeys of the manager stay.
 
@@ -538,7 +600,60 @@ Other code can use the same keys. Add the hotkey with a `when` function and retu
 hk.add("Tab", () => acceptSuggestion(), { when: () => popup.isOpen });
 ```
 
-`EditorActions.parseLine(line)`, `EditorActions.renumber(text, lineIndex, pattern?, start?)`, `EditorActions.subsentence(text, caret, direction)` and `EditorActions.homeTarget(text, caret)` are also available as plain functions.
+The editor keys also have a `when` function, and hotkeys of the same rank go in the order of `add()`. Code made after the editor adds `first: true` to come before them: `hk.add("PgDn", nextPage, { when: () => popup.isOpen, first: true })`.
+
+`EditorActions.parseLine(line)`, `EditorActions.renumber(text, lineIndex, pattern?, start?)`, `EditorActions.subsentence(text, caret, direction)`, `EditorActions.unitSelection(text, unit, direction, start, end)` and `EditorActions.homeTarget(text, caret)` are also available as plain functions.
+
+## Hotstring Helper: Search the Rules (`hotstring-helper.js`)
+
+`hotstring-helper.js` (global `HotstringHelper`) finds a rule by its text while you type, shows the candidates in an overlay at the caret, and puts the chosen one in. It is a port of the AutoHotkey "Hotstring Helper". It needs `hotstring.js` 1.12.0 or later.
+
+```html
+<script src="hotstring.js"></script>
+<script src="hotstring-helper.js"></script>
+<script>
+  const hm = new HotstringManager(textarea);
+  hm.add("::btw", "by the way");
+  const helper = new HotstringHelper(textarea, { hotstrings: hm });   // after the manager
+</script>
+```
+
+Three ways to search (the `?` in a query is one character, `*` is any run):
+
+| Mode | Option (default) | Start |
+| :--- | :--- | :--- |
+| preSearch | `preSearch` (`;`) | Type `;` and 3 or more letters (`minChars`). The overlay follows the query, 300 ms (`delay`) after the last key. |
+| postSearch | `postSearch` (`'`) | Type a word, then `'`, then no key for 0.5 s (`postDelay`). So `patient's` does not start a search. |
+| keywordSearch | `keywordSearch` (`Alt+F`) | Select text, then press the chord. |
+
+An empty string turns a mode off. In the overlay:
+
+| Key | Effect |
+| :--- | :--- |
+| `1` ... `9`, `0` | Pick row 1 ... 10 of the page. |
+| Shift + digit | Pick the row with a capital first letter. |
+| Space | Pick row 1. preSearch and postSearch also type a space. |
+| PageUp / PageDown, wheel | Change the page (10 rows, `pageSize`). |
+| Esc | Close. The query stays; the `;` or `'` goes away. |
+| A click on a row | Pick it. |
+| Other keys, a click in the text, focus loss | Close. The text stays as typed. |
+
+What a pick does:
+
+- The query and the search key are replaced in one undo step.
+- A rule with plain text: the text goes in (`hm.replaceText`).
+- A rule that runs code or has send keys (`{Left}`), and a regex rule with an `example`: the helper types the trigger (and an end character) or the example, so the manager fires the rule as if you typed it.
+- While a search is open the manager is paused (`hm.pause()`). The query and the selection keys never reach the buffer, so they cannot fire the next hotstring.
+
+Order of the rows: the active sources first, then each source in order. Inside a source: the text (or the trigger) is the query, the text starts with it, a whole word, the start of a word, the end of a word, inside a word. Then shorter text first. A trigger shows once.
+
+Sources: by default the rules of the manager (`hm.listRules()`). `helper.setSources(list)` sets other lists, for example the rules of other profiles: `[{ name, rules, active }]`, `rules` in the `listRules()` form, or a function that returns such a list at each search. A rule from a source that is not `active` goes in only when it is plain text; else the overlay shows "Preview only".
+
+Keys and other editor code: the helper takes a key with `preventDefault()`, `stopPropagation()` and `stopImmediatePropagation()`. That stops the listeners added after the helper, also on the same element. A listener added before the helper still runs first. So when a `HotkeyManager` is on the text (made before the helper, or given as `hotkeys`), the keyword chord and the overlay keys (digits, Shift+digits, Space, Esc, PgUp, PgDn) become hotkeys of that manager, with a `when` context and `first: true`. They then come before the page's hotkeys and the editor keys, and a key the helper does not take goes on to them. Example: Alt+F with no selection runs the page's own `!f` hotkey; PgDn runs the editor's PgDn while no search is open. A Meta chord goes through the manager only when its `metaAs` is `'meta'` or `false`. When the manager is destroyed or cleared, the helper's own listener takes the keys again. `hotkeys: false` turns this off. `destroy()` removes these hotkeys.
+
+Other options: `maxLines` (5 lines of a long text), `endChar` (default: a space when it is an end character), `container`, `className` (`hs-helper`; the rows are `hs-helper-row`), `title`. Methods: `setEnabled(on)`, `setSources(list)`, `isOpen()`, `getState()`, `search(query)`, `close()`, `destroy()`.
+
+Difference from AHK: the AHK ranking test `Trim(n) ~= "i)" query "\w*"` has no anchor, so every text that contains the query was in its second pass and the later passes added nothing. The helper uses the tiers above.
 
 ## Escape Sequences
 

@@ -2,7 +2,7 @@
  * Hotstring.js
  * A robust, buffer-based text expansion library for the web.
  * Supports common AHK v1/v2 hotstring options.
- * @version 1.11.0
+ * @version 1.12.0
  * @license MIT
  */
 // Reload-safe: re-injecting the script must not throw "already declared".
@@ -41,6 +41,9 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
         this.isReplacing = false;
 
         this.isSuspended = false;
+        // pause(): no key goes into the buffer and no rule fires (a search
+        // popup owns the typing). Not the AHK Suspend (toggleSuspend).
+        this.isPaused = false;
 
         // True between compositionstart and compositionend (IME pre-edit).
         this.isComposing = false;
@@ -82,6 +85,81 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
     toggleSuspend() {
         this.isSuspended = !this.isSuspended;
         return this.isSuspended;
+    }
+
+    /**
+     * Stop the recognizer: typed keys do not go into the buffer and no
+     * rule fires, until resume(). Other editor code (a search popup) owns
+     * the typing in that time. The buffer is cleared at both ends, so the
+     * keys typed during the pause never reach the next hotstring. Unlike
+     * the AHK Suspend (toggleSuspend), it has no exempt rules. reset() and
+     * clear() keep the pause.
+     */
+    pause() {
+        this.isPaused = true;
+        this._resetBuffer('pause');
+        return this;
+    }
+
+    resume() {
+        if (this.isPaused) {
+            this.isPaused = false;
+            this._resetBuffer('resume');
+        }
+        return this;
+    }
+
+    /**
+     * The rules as plain objects, in match order, for a rule list or a
+     * search (Hotstring Helper). Changing an object does not change a rule.
+     *   kind         'text' | 'function' | 'regex'
+     *   definition   ':*:btw' as added (regex: the pattern as a string)
+     *   trigger      the trigger text (regex: the pattern source)
+     *   replacement  the replacement text, or null for a function
+     *   options      text rules: the parsed options (fireImmediately, ...)
+     *   enabled      false after setEnabled(def, false)
+     *   active       the rule can fire now (enabled, not suspended, HotIf)
+     *   label        options.label of add()/addRegex(), or ''
+     *   example      addRegex options.example: typed text that fires it, or ''
+     *   meta         options.meta of add()/addRegex(), or null
+     */
+    // A copy of plain data (arrays and plain objects); other values as is.
+    static _cloneData(value) {
+        if (Array.isArray(value)) return value.map((v) => HotstringManager._cloneData(v));
+        // A plain object, also from another window (its prototype is that window's Object.prototype).
+        const proto = value && typeof value === 'object' ? Object.getPrototypeOf(value) : undefined;
+        if (proto === null || (proto && Object.getPrototypeOf(proto) === null)) {
+            const out = {};
+            for (const k of Object.keys(value)) out[k] = HotstringManager._cloneData(value[k]);
+            return out;
+        }
+        return value;
+    }
+
+    listRules() {
+        return this.hotstrings.map((hs) => {
+            const regex = hs.type === 'regex';
+            const rule = {
+                kind: regex ? 'regex' : (typeof hs.replacement === 'function' ? 'function' : 'text'),
+                definition: regex ? String(hs.trigger) : hs.originalDefinition,
+                trigger: regex ? hs.trigger.source : hs.trigger,
+                replacement: typeof hs.replacement === 'string' ? hs.replacement : null,
+                enabled: hs.enabled !== false,
+                active: this._isHotstringActive(hs),
+                label: hs.label || '',
+                example: hs.example || '',
+                meta: hs.meta === undefined ? null : HotstringManager._cloneData(hs.meta)
+            };
+            if (!regex) {
+                rule.options = {
+                    fireImmediately: hs.fireImmediately, insideWord: hs.insideWord,
+                    noBackspace: hs.noBackspace, caseSensitive: hs.caseSensitive,
+                    noConformity: hs.noConformity, omitEndChar: hs.omitEndChar,
+                    rawMode: hs.rawMode, execute: hs.execute, priority: hs.priority
+                };
+            }
+            return rule;
+        });
     }
 
     /**
@@ -197,6 +275,10 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
                     this.lockBuffer.push(rest === '\n' ? 'Enter' : rest === '\t' ? 'Tab' : rest);
                 }
                 return true;
+            }
+            if (this.isPaused) {
+                this._typeChar(input, ch);
+                continue;
             }
             if (this.muteMode && ch !== '\n' && ch !== '\t') {
                 if (this.endChars.has(ch)) this._processMuteBuffer(ch);
@@ -414,6 +496,8 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
             effectiveDefinition,
             enabled: options.enabled !== false,
             condition: typeof options.condition === 'function' ? options.condition : this.currentHotIf,
+            label: typeof options.label === 'string' ? options.label : '',
+            meta: options.meta,
             ...parsed,
             replacement
         });
@@ -451,6 +535,9 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
             type: 'regex',
             trigger: finalRegex,
             replacement: action,
+            label: typeof options.label === 'string' ? options.label : '',
+            example: typeof options.example === 'string' ? options.example : '',
+            meta: options.meta,
             enabled: options.enabled !== false,
             condition: typeof options.condition === 'function' ? options.condition : this.currentHotIf,
             priority: options.priority || 0,
@@ -877,7 +964,7 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
             if (committed) this._lockComposed += committed;
             return;
         }
-        if (this.muteMode || this.isReplacing) return;
+        if (this.muteMode || this.isReplacing || this.isPaused) return;
         if (!committed) return;
         this.buffer += committed;
         if (this.buffer.length > this.maxBuffer) this.buffer = this.buffer.slice(-this.maxBuffer);
@@ -893,6 +980,7 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
         // This also applies during a lock: preventDefault() cannot stop a
         // composition, so those commits are reconciled in compositionend.
         if (this.isComposing || e.isComposing || e.keyCode === 229) return;
+        if (this.isPaused && !this.isLocked) return;
 
         if (this.isLocked) {
             // Another listener already handled this key (a hotkey action
@@ -965,7 +1053,7 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
     }
 
     _handleInput(e) {
-        if (this.isLocked || this.muteMode || this.isReplacing) return;
+        if (this.isLocked || this.muteMode || this.isReplacing || this.isPaused) return;
 
         // IME pre-edit updates carry the whole pre-edit string each time.
         // The committed text is handled in _handleCompositionEnd.
@@ -1051,6 +1139,15 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
     }
 
     _checkStandardMatch(hs, lastChar) {
+        const m = this._standardMatch(hs, lastChar);
+        if (m) {
+            this.lastMatchOccurred = true;
+            this._triggerAction(hs, m.endCharTyped, m.triggerLen, m.endCharLen, m.matchedTriggerText);
+        }
+    }
+
+    /** The match of text hotstring `hs` at the end of the buffer, or null (no side effects). */
+    _standardMatch(hs, lastChar) {
         let isMatch = false;
         let triggerLen = hs.trigger.length;
         let endCharLen = 0;
@@ -1078,9 +1175,28 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
             }
         }
 
-        if (isMatch) {
-            this.lastMatchOccurred = true;
-            this._triggerAction(hs, endCharTyped, triggerLen, endCharLen, matchedTriggerText);
+        return isMatch ? { endCharTyped, triggerLen, endCharLen, matchedTriggerText } : null;
+    }
+
+    /**
+     * True when typing `char` at the caret now would fire a hotstring (a text
+     * rule or a regex rule). Nothing changes. Other editor code uses it to
+     * let a key it owns through to a hotstring (editor-actions "]").
+     */
+    wouldTrigger(char) {
+        if (typeof char !== 'string' || char === '' || this.muteMode || this.isPaused || this.isBusy()) return false;
+        const saved = this.buffer;
+        this.buffer = (saved + char).slice(-this.maxBuffer);
+        try {
+            for (const hs of this._getTextCandidates(char)) {
+                if (this._isHotstringActive(hs) && this._standardMatch(hs, char)) return true;
+            }
+            for (const hs of this.regexHotstrings) {
+                if (this._isHotstringActive(hs) && this.buffer.match(hs.trigger)) return true;
+            }
+            return false;
+        } finally {
+            this.buffer = saved;
         }
     }
 
@@ -1483,6 +1599,7 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
     }
 
     async _executeRegexMatch(hs, match) {
+        const keptBuffer = this.buffer;
         this._resetBuffer();
 
         if (typeof hs.replacement === 'string') {
@@ -1497,13 +1614,16 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
             const func = hs.replacement;
             const backspaceCount = match[0].length;
             let result;
+            let waited = false;
 
             const shouldReplayLockedInput = hs.options && hs.options.blockInput;
             if (shouldReplayLockedInput) this._enableLock();
             const anchor = this.target.selectionStart;
+            const valueBefore = this.target.value;
             try {
                 result = func.apply({ context: this.getContext(), manager: this, target: this.target, hotstring: hs }, match);
                 if (result && typeof result.then === 'function') {
+                    waited = true;
                     const timeout = hs.options && hs.options.timeout;
                     if (timeout > 0) {
                         result = await Promise.race([
@@ -1542,6 +1662,14 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
                 } else {
                     this.target.setSelectionRange(anchor, anchor);
                 }
+            } else if (waited && result !== undefined && result !== null &&
+                (this.target.value !== valueBefore || this.target.selectionStart !== anchor ||
+                 this.target.selectionEnd !== anchor)) {
+                // The text or the caret changed during the wait (other code
+                // replaced the report, or a dialog did not give the caret
+                // back): the trigger position is unknown. Drop the result.
+                console.warn('Regex hotstring result dropped: text changed during the wait');
+                result = undefined;
             }
 
             if (result !== undefined && result !== null) {
@@ -1552,6 +1680,13 @@ var HotstringManager = globalThis.HotstringManager || (globalThis.HotstringManag
                     this.buffer += composed;
                 }
                 this._emit('replace', { type: 'regex', hotstring: hs, definition: hs.trigger.toString(), trigger: hs.trigger, matchedText: match[0], endChar: '', text: String(result) });
+            } else if (!composed && this.buffer === '' && this.target.value === valueBefore &&
+                this.target.selectionStart === anchor && this.target.selectionEnd === anchor) {
+                // No replacement and no edit: as if no rule matched. The text
+                // stays in the buffer, so a later rule can still use it
+                // ("=8/2=": a rule that matches "8/" and gives nothing).
+                this.buffer = keptBuffer;
+                this._updateDebug();
             }
 
             if (shouldReplayLockedInput) this._replayLocked();

@@ -222,6 +222,37 @@ test('Enter continues bullets at their level', () => {
     assert.strictEqual(t.show(), '\t* c\n\t* |');
 });
 
+test('Enter right after the marker adds an empty item above (the text moves down)', () => {
+    const t = makeEnv();
+    t.set('- |text');
+    assert.ok(t.press('Enter').defaultPrevented);
+    assert.strictEqual(t.show(), '- |\n- text');
+    t.set('- a\n  -- |b\n  -- c');
+    t.press('Enter');
+    assert.strictEqual(t.show(), '- a\n  -- |\n  -- b\n  -- c');
+    t.set('\t* |c');
+    t.press('Enter');
+    assert.strictEqual(t.show(), '\t* |\n\t* c');
+    // Numbered: the moved item and the items below get new numbers.
+    t.set('1. a\n2. |b\n3. c\n   - sub\n4. d');
+    t.press('Enter');
+    assert.strictEqual(t.show(), '1. a\n2. |\n3. b\n4. c\n   - sub\n5. d');
+    t.set('1) |first');
+    t.press('Enter');
+    assert.strictEqual(t.show(), '1) |\n2) first');
+    // One native edit: one undo step.
+    t.set('- |x');
+    t.execCalls.length = 0;
+    t.press('Enter');
+    assert.deepStrictEqual(t.execCalls.map((c) => c[0]), ['insertText']);
+    assert.strictEqual(t.el.setRangeTextCalls, 0);
+    // capitalize: the moved text gets a capital, as in a split.
+    const c = makeEnv({ capitalize: true });
+    c.set('1. |with stenosis');
+    c.press('Enter');
+    assert.strictEqual(c.show(), '1. |\n2. With stenosis');
+});
+
 test('Enter on a line with only a marker leaves the list', () => {
     const t = makeEnv();
     t.set('1. a\n2. |');
@@ -403,8 +434,9 @@ test('subsentence boundaries: separators, numbers, titles, brackets, full-width'
     assert.deepStrictEqual([...walk('Liver is normal, spleen 12.5 cm. Kidneys: ok')],
         ['Liver is normal, ', 'spleen 12.5 cm. ', 'Kidneys: ', 'ok']);
     assert.deepStrictEqual([...walk('Seen by Dr. Lin at 10:30; stable.')], ['Seen by Dr. Lin at 10:30; ', 'stable.']);
+    // Current TextHotkey_Subsentence: a boundary before and after a bracket unit.
     assert.deepStrictEqual([...walk('Nodule (2.1 cm, spiculated) in RUL, likely cancer.')],
-        ['Nodule ', '(2.1 cm, spiculated) in RUL, ', 'likely cancer.']);
+        ['Nodule ', '(2.1 cm, spiculated) ', 'in RUL, ', 'likely cancer.']);
     assert.deepStrictEqual([...walk('肝臟正常，脾臟腫大。腎臟正常')], ['肝臟正常，', '脾臟腫大。', '腎臟正常']);
     assert.deepStrictEqual([...walk('a.\n\nb')], ['a.\n\n', 'b']);
     // Back: the boundary before the caret.
@@ -545,6 +577,290 @@ test('options turn key groups off', () => {
     assert.strictEqual(t.press('ArrowUp', 'alt').defaultPrevented, false);
     assert.strictEqual(t.press('1', 'alt', 'Digit1').defaultPrevented, false);
     assert.strictEqual(t.press('Enter').defaultPrevented, true);       // lists still on
+});
+
+// --- textHotkey.ahk / mainHotkey.ahk keys (opt-in) ----------------------------
+
+// Test cases from the AHK word-key rules (CRLF offsets, as in the AHK edit control).
+const AHK_TEXT = 'Mild disc bulge at L4-5, with (left-sided) foraminal stenosis; no cord compression.\r\n2. Liver cyst/hemangioma, 1.5 cm.';
+const AHK_CASES = [
+    // [name, unit, direction, start, end, anchor, focus]
+    ['Ctrl+Right 3', 1, 1, 3, 3, 3, 5], ['Ctrl+Right 10', 1, 1, 10, 10, 10, 16], ['Ctrl+Left 10', 1, 0, 10, 10, 10, 5],
+    ['Ctrl+Left 22', 1, 0, 22, 22, 22, 19], ['Ctrl+Right 22', 1, 1, 22, 22, 22, 23], ['Ctrl+Right 30', 1, 1, 30, 30, 30, 35],
+    ['Ctrl+Left 40', 1, 0, 40, 40, 40, 36], ['Ctrl+Right 87', 1, 1, 87, 87, 87, 94], ['Ctrl+Left 118', 1, 0, 118, 118, 118, 115],
+    ['Alt+Right 60', 2, 1, 60, 60, 60, 63], ['Alt+Left 60', 2, 0, 60, 60, 60, 43], ['Alt+Right 30', 2, 1, 30, 30, 30, 43],
+    ['Win+Right 60', 3, 1, 60, 60, 60, 85], ['Win+Left 60', 3, 0, 60, 60, 60, 0],
+    ['Shift+Ctrl+Left [10,16]', 1, 0, 10, 16, 16, 5], ['Shift+Ctrl+Right [10,16]', 1, 1, 10, 16, 10, 19],
+    ['Shift+Alt+Right [0,5]', 2, 1, 0, 5, 0, 25]
+];
+
+test('unitSelection: the AHK test cases (CRLF text, and the same text with LF)', () => {
+    const { E } = makeEnv();
+    const lf = AHK_TEXT.replace(/\r\n/g, '\n');
+    const toLf = (n) => (n > 84 ? n - 1 : n);
+    for (const [name, unit, dir, a, b, anchor, focus] of AHK_CASES) {
+        assert.deepStrictEqual([...E.unitSelection(AHK_TEXT, unit, dir, a, b)], [anchor, focus], name);
+        assert.deepStrictEqual([...E.unitSelection(lf, unit, dir, toLf(a), toLf(b))], [toLf(anchor), toLf(focus)], name + ' (LF)');
+    }
+});
+
+test('words: Ctrl+arrows move by word; with Shift the selection only grows', () => {
+    const t = makeEnv({ words: true });
+    t.set('Mild disc |bulge at L4-5, with');
+    assert.ok(t.press('ArrowRight', 'ctrl').defaultPrevented);
+    assert.strictEqual(t.show(), 'Mild disc bulge |at L4-5, with');
+    t.press('ArrowLeft', 'ctrl');
+    assert.strictEqual(t.show(), 'Mild disc |bulge at L4-5, with');
+    t.press('ArrowLeft', 'ctrl');
+    assert.strictEqual(t.show(), 'Mild |disc bulge at L4-5, with');
+    t.set('Mild disc bulge at L|4-5, with');
+    t.press('ArrowRight', 'ctrl');
+    assert.strictEqual(t.show(), 'Mild disc bulge at L4|-5, with');
+    // Shift: Right moves the end, Left the start, also for a backward selection.
+    t.set('Mild disc |bulge| at L4-5');      // the word takes its space
+    t.press('ArrowRight', 'ctrl+shift');
+    assert.strictEqual(t.show(), 'Mild disc |bulge |at L4-5');
+    t.press('ArrowRight', 'ctrl+shift');
+    assert.strictEqual(t.show(), 'Mild disc |bulge at |L4-5');
+    t.set('Mild disc |bulge| at L4-5');
+    t.el.selectionDirection = 'backward';
+    t.press('ArrowLeft', 'ctrl+shift');
+    assert.strictEqual(t.show(), 'Mild |disc bulge| at L4-5');
+    assert.strictEqual(t.el.selectionDirection, 'backward');
+});
+
+test('words: Ctrl+Backspace / Ctrl+Delete / Shift+Backspace delete a word; a selection is deleted alone', () => {
+    const t = makeEnv({ words: true });
+    t.set('Mild disc |bulge at');
+    t.press('Backspace', 'ctrl');
+    assert.strictEqual(t.show(), 'Mild |bulge at');
+    t.press('Delete', 'ctrl');
+    assert.strictEqual(t.show(), 'Mild |at');
+    t.set('Mild |disc bulge');
+    t.press('Backspace', 'shift');
+    assert.strictEqual(t.show(), 'Mild |bulge');
+    t.set('Mild di|sc bu|lge');
+    t.press('Backspace', 'ctrl');
+    assert.strictEqual(t.show(), 'Mild di|lge');
+    assert.strictEqual(t.el.setRangeTextCalls, 0);     // native edit: one undo step
+});
+
+test('backtick: ` deletes the word before the caret, Ctrl+` types a backtick', () => {
+    const t = makeEnv({ backtick: true });
+    t.set('liver cyst|');
+    assert.ok(t.press('`', '', 'Backquote').defaultPrevented);
+    assert.strictEqual(t.show(), 'liver |');
+    t.press('`', 'ctrl', 'Backquote');
+    assert.strictEqual(t.show(), 'liver `|');
+});
+
+test('brackets: [ or ] that would fire a hotstring is typed (no selection)', () => {
+    const t = makeEnv({ brackets: true });
+    t.hm.addRegex(/\bx([a-z]+)\]/i, (m0, code) => 'fracture ' + code);
+    t.hm.add('::pp', 'PP');
+    t.set('see |');
+    t.type('xlph');
+    assert.strictEqual(t.press(']', '', 'BracketRight').defaultPrevented, false);
+    assert.strictEqual(t.show(), 'see fracture lph|');
+    // "]" is also an end character: a text hotstring before it fires too.
+    t.set('|');
+    t.type('pp');
+    t.press(']', '', 'BracketRight');
+    assert.strictEqual(t.show(), 'PP]|');
+    // No rule would fire: the word select still works.
+    t.set('ab| cd');
+    assert.ok(t.press(']', '', 'BracketRight').defaultPrevented);
+    assert.strictEqual(t.show(), 'ab| cd|');
+    // A selection: always the word select.
+    t.set('|xlph| more');
+    t.type('');
+    assert.ok(t.press(']', '', 'BracketRight').defaultPrevented);
+    // wouldTrigger changes nothing.
+    t.set('|');
+    t.type('xa');
+    const before = t.hm.buffer;
+    assert.strictEqual(t.hm.wouldTrigger(']'), true);
+    assert.strictEqual(t.hm.wouldTrigger('q'), false);
+    assert.strictEqual(t.hm.buffer, before);
+    assert.strictEqual(t.show(), 'xa|');
+});
+
+test('brackets: [ ] select by word and walk; Alt by subsentence; Ctrl+Alt by line; Ctrl types the bracket', () => {
+    const t = makeEnv({ brackets: true });
+    const text = 'Mild disc bulge at L4-5, with stenosis.\nNext line.';
+    const mark = (a, b) => text.slice(0, a) + '|' + text.slice(a, b) + '|' + text.slice(b);
+    t.set(mark(10, 15));
+    assert.ok(t.press(']', '', 'BracketRight').defaultPrevented);
+    assert.strictEqual(t.show(), mark(15, 19));
+    t.press(']', '', 'BracketRight');
+    assert.strictEqual(t.show(), mark(19, 21));
+    t.set(mark(10, 15));
+    t.press('[', '', 'BracketLeft');
+    assert.strictEqual(t.show(), mark(5, 10));
+    t.set(mark(30, 30).replace('||', '|'));
+    t.press('[', 'alt', 'BracketLeft');
+    assert.strictEqual(t.show(), mark(25, 30));
+    t.press(']', 'ctrl+alt', 'BracketRight');
+    assert.strictEqual(t.show(), mark(30, 40));
+    t.set('see |');
+    t.press('[', 'ctrl', 'BracketLeft');
+    t.press(']', 'ctrl', 'BracketRight');
+    assert.strictEqual(t.show(), 'see []|');
+});
+
+test('lineKeys: PageUp / PageDown to the line end; Ctrl+W deletes the lines and renumbers; Ctrl+O', () => {
+    const t = makeEnv({ lineKeys: true });
+    t.set('first\nsec|ond\nthird');
+    assert.ok(t.press('PageUp').defaultPrevented);
+    assert.strictEqual(t.show(), 'first|\nsecond\nthird');
+    t.press('PageUp');                        // first line: the caret stays
+    assert.strictEqual(t.show(), 'first|\nsecond\nthird');
+    t.press('PageDown');
+    t.press('PageDown');
+    assert.strictEqual(t.show(), 'first\nsecond\nthird|');
+    t.set('1. a\n2. b|b\n3. c');
+    t.press('w', 'ctrl');
+    assert.strictEqual(t.show(), '1. a\n|2. c');
+    t.set('1. a\n2. b\n3. |c');
+    t.press('y', 'ctrl');
+    assert.strictEqual(t.show(), '1. a\n|2. b');
+    t.set('a\n|b\nc|\nd');
+    t.press('w', 'ctrl');
+    assert.strictEqual(t.show(), 'a\n|d');
+    t.set('1. a|b\n2. c');
+    t.press('o', 'ctrl');
+    assert.strictEqual(t.show(), '1. ab\n2. |\n3. c');
+    t.set('pl|ain');
+    t.press('o', 'ctrl');
+    assert.strictEqual(t.show(), 'plain\n|');
+});
+
+test('tabs: skip brackets; indent / outdent a selection or after a marker; else a normal Tab', () => {
+    const t = makeEnv({ tabs: true });
+    t.set('(a|)] b');
+    assert.ok(t.press('Tab').defaultPrevented);
+    assert.strictEqual(t.show(), '(a)]| b');
+    t.set('x ([|a)');
+    t.press('Tab', 'shift');
+    assert.strictEqual(t.show(), 'x |([a)');
+    t.set('a|b c');                           // no bracket: a normal Tab (here the hotstring manager's)
+    t.press('Tab');
+    assert.strictEqual(t.show(), 'a\t|b c');
+    t.set('- |');                             // after a marker: the bullet level
+    t.press('Tab');
+    assert.strictEqual(t.show(), '  -- |');
+    t.press('Tab', 'shift');
+    assert.strictEqual(t.show(), '- |');
+    t.set('|- a\nb\n|c');                     // a selection: its lines (not the line after it)
+    t.press('Tab');
+    assert.strictEqual(t.show(), '|  -- a\n  b\n|c');
+    t.press('Tab', 'shift');
+    assert.strictEqual(t.show(), '|- a\nb\n|c');
+    t.set('- a|b\n  c|d');                    // inside the lines: the text moves with the caret
+    t.press('Tab');
+    assert.strictEqual(t.show(), '  -- a|b\n    c|d');
+    t.set('end|   ');                         // only spaces after the caret: normal Tab
+    t.press('Tab');
+    assert.strictEqual(t.show(), 'end\t|   ');
+});
+
+test('autoParen: ")" after a pause; not when a key follows; Ctrl+9 types "(" only', async () => {
+    const t = makeEnv({ autoParen: true, parenDelay: 20 });
+    t.set('see |');
+    t.press('(');
+    await sleep(40);
+    assert.strictEqual(t.show(), 'see (|)');
+    t.set('see |');
+    t.type('(a');
+    await sleep(40);
+    assert.strictEqual(t.show(), 'see (a|');
+    t.set('see |');
+    t.press('(');
+    t.press('ArrowLeft');                     // the caret moved: no ")"
+    t.el.setSelectionRange(1, 1);
+    await sleep(40);
+    assert.strictEqual(t.el.value, 'see (');
+    // A key that types nothing (an arrow) and comes back also stops the ")" (agy review).
+    t.set('see |');
+    t.press('(');
+    t.press('ArrowLeft');
+    t.press('ArrowRight');
+    await sleep(40);
+    assert.strictEqual(t.show(), 'see (|');
+    t.set('see |');
+    t.press('9', 'ctrl', 'Digit9');
+    await sleep(40);
+    assert.strictEqual(t.show(), 'see (|');
+    t.ed.destroy();
+    t.set('see |');
+    t.press('(');
+    await sleep(40);
+    assert.strictEqual(t.show(), 'see (|');
+});
+
+test('capitalize: Enter makes the first letter of the moved text a capital', async () => {
+    const t = makeEnv({ capitalize: true });
+    t.set('Mild bulge, |with stenosis');
+    t.press('Enter');
+    await sleep(5);
+    assert.strictEqual(t.show(), 'Mild bulge, \n|With stenosis');
+    t.set('1. bulge, |with stenosis');
+    t.press('Enter');
+    assert.strictEqual(t.show(), '1. bulge, \n2. |With stenosis');
+    t.set('a |1.5 cm');                         // not a lowercase letter: plain Enter
+    assert.strictEqual(t.press('Enter').defaultPrevented, false);
+    const off = makeEnv();
+    off.set('1. bulge, |with');
+    off.press('Enter');
+    assert.strictEqual(off.show(), '1. bulge, \n2. |with');
+});
+
+test('mouseSelect: left held + right click to the line end; right held + left click to the line start', async () => {
+    const t = makeEnv({ mouseSelect: true });
+    const mouse = (type, button, buttons) => {
+        const e = new t.sandbox.Event(type, { button, buttons });
+        t.el.dispatchEvent(e);
+        return e;
+    };
+    t.set('a\nMild |disc bulge\nb');
+    mouse('mousedown', 0, 1);
+    mouse('mousedown', 2, 3);
+    mouse('mouseup', 2, 1);
+    mouse('mouseup', 0, 0);
+    assert.ok(mouse('contextmenu', 2, 0).defaultPrevented);
+    await sleep(5);
+    assert.strictEqual(t.show(), 'a\nMild |disc bulge|\nb');
+    t.set('a\nMild |disc bulge\nb');
+    mouse('mousedown', 2, 2);
+    mouse('mousedown', 0, 3);
+    mouse('mouseup', 0, 2);
+    mouse('mouseup', 2, 0);
+    await sleep(5);
+    assert.strictEqual(t.show(), 'a\n|Mild |disc bulge\nb');
+    assert.strictEqual(t.el.selectionDirection, 'backward');
+    // A chord whose buttons go up outside the textarea (agy review): the next
+    // single click clears it; later menus open, and no selection follows.
+    t.set('a\nMild |disc bulge\nb');
+    mouse('mousedown', 0, 1);
+    mouse('mousedown', 2, 3);
+    t.ed._menuUntil = 0;                      // the chord is long past
+    mouse('mousedown', 0, 1);
+    mouse('mouseup', 0, 0);
+    await sleep(5);
+    assert.strictEqual(t.show(), 'a\nMild |disc bulge\nb');
+    assert.strictEqual(mouse('contextmenu', 2, 0).defaultPrevented, false);
+});
+
+test('the textHotkey keys are off by default', () => {
+    const t = makeEnv();
+    t.set('liver cyst|');
+    assert.strictEqual(t.press('`', '', 'Backquote').defaultPrevented, false);
+    assert.strictEqual(t.press('[', '', 'BracketLeft').defaultPrevented, false);
+    assert.strictEqual(t.press('ArrowLeft', 'ctrl').defaultPrevented, false);
+    assert.strictEqual(t.press('PageUp').defaultPrevented, false);
+    assert.strictEqual(t.el.value, 'liver cyst`[');
+    assert.strictEqual(t.press('w', 'ctrl').defaultPrevented, false);
+    assert.strictEqual(t.press('9', 'ctrl', 'Digit9').defaultPrevented, false);
 });
 
 // --- Coordination ------------------------------------------------------------

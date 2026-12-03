@@ -7,7 +7,7 @@
  *   hk.add('~F2', fn);                            // "~": the key still reaches the page
  *   hk.add('AppsKey & k', fn);                    // leader key, then K
  *
- * @version 0.3.0
+ * @version 0.4.0
  */
 // A second <script> tag for this file must not throw or replace the class.
 var HotkeyManager = globalThis.HotkeyManager || (globalThis.HotkeyManager = class HotkeyManager {
@@ -81,6 +81,8 @@ var HotkeyManager = globalThis.HotkeyManager || (globalThis.HotkeyManager = clas
      * @param {object} [options]
      * @param {function(object):boolean} [options.when]  context predicate (overrides hotIf)
      * @param {string} [options.description]
+     * @param {boolean} [options.first]  put the hotkey before the hotkeys added
+     *        earlier (same rank: a hotkey with a context still comes before one without)
      * @returns {string} the canonical chord, e.g. "Ctrl+Alt+B"
      */
     add(definition, action, options = {}) {
@@ -97,7 +99,9 @@ var HotkeyManager = globalThis.HotkeyManager || (globalThis.HotkeyManager = clas
         };
         // Same chord and same context: the new action replaces the old one.
         const same = this.hotkeys.findIndex((h) => h.label === entry.label && h.when === entry.when);
-        if (same >= 0) this.hotkeys[same] = entry;
+        if (same >= 0) this.hotkeys.splice(same, 1);
+        if (options.first) this.hotkeys.unshift(entry);
+        else if (same >= 0) this.hotkeys.splice(same, 0, entry);
         else this.hotkeys.push(entry);
         return entry.label;
     }

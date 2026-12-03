@@ -367,6 +367,22 @@ test('false falls through to the next hotkey of the chord; remove(def, when)', (
     assert.strictEqual(el.dispatch('keydown', key('Tab')).defaultPrevented, false);
 });
 
+test('add(..., { first: true }) goes before the hotkeys added earlier', () => {
+    const { el, hk } = makeEnv();
+    const order = [];
+    const a = () => true, b = () => true;
+    hk.add('PgDn', () => { order.push('editor'); }, { when: a });
+    hk.add('PgDn', () => { order.push('helper'); return false; }, { when: b, first: true });
+    el.dispatch('keydown', key('PageDown'));
+    assert.deepStrictEqual(order, ['helper', 'editor']);
+    // Same chord and context again: replaced in place, still one entry.
+    hk.add('PgDn', () => { order.push('editor2'); }, { when: a });
+    assert.strictEqual(hk.list().length, 2);
+    order.length = 0;
+    el.dispatch('keydown', key('PageDown'));
+    assert.deepStrictEqual(order, ['helper', 'editor2']);
+});
+
 let failed = 0;
 for (const t of tests) {
     try { t.fn(); console.log(`ok   ${t.name}`); }
